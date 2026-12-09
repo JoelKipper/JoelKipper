@@ -1,0 +1,65 @@
+name: Refresh profile assets
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/gen_assets.py
+      - .github/workflows/assets.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: profile-assets
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # STATS_TOKEN must be a classic PAT with `repo` + `read:user` so the
+      # numbers cover private repositories too. The default GITHUB_TOKEN
+      # authenticates as a bot and the script rejects it. Until the secret
+      # exists, skip instead of failing the run -- the committed assets stay.
+      - name: Check for token
+        id: check
+        env:
+          TOKEN: ${{ secrets.STATS_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::STATS_TOKEN is not set - keeping the committed assets as they are."
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate SVGs
+        if: steps.check.outputs.has_token == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.STATS_TOKEN }}
+          PROFILE_OWNER: ${{ github.repository_owner }}
+        run: python scripts/gen_assets.py
+
+      - name: Commit if changed
+        if: steps.check.outputs.has_token == 'true'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets
+          if git diff --staged --quiet; then
+            echo "assets unchanged"
+          else
+            git commit -m "chore: refresh profile assets [skip ci]"
+            git push
+          fi
